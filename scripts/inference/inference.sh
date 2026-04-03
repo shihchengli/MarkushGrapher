@@ -23,23 +23,31 @@ IMAGE_DIR="${1:-$PROJECT_DIR/data/images}"
 OCR_MODEL_PATH="${OCR_MODEL_PATH:-$PROJECT_DIR/models/chemicalocr}"
 HF_DATASET_DIR="$PROJECT_DIR/data/hf/sample-images"
 
+# Conda env paths (override with env vars if needed)
+CONDA_BASE="$(conda info --base 2>/dev/null || echo "$HOME/miniconda3")"
+OCR_PYTHON="${OCR_PYTHON:-$CONDA_BASE/envs/markushgrapher-ocr/bin/python3}"
+EVAL_PYTHON="${EVAL_PYTHON:-$CONDA_BASE/envs/markushgrapher/bin/python3}"
+
 echo "=== MarkushGrapher 2.0 End-to-End Inference ==="
 echo "Image directory:  $IMAGE_DIR"
 echo "OCR model:        $OCR_MODEL_PATH"
+echo "OCR python:       $OCR_PYTHON"
+echo "Eval python:      $EVAL_PYTHON"
 echo ""
 
-# Step 1: Convert images to HF dataset and apply ChemicalOCR
+# Step 1: Convert images to HF dataset and apply ChemicalOCR (uses vllm + stock transformers)
 echo "[1/2] Converting images and running ChemicalOCR..."
-python3 "$PROJECT_DIR/scripts/dataset/image_dir_to_hf_dataset.py" \
-  --image_dir "$IMAGE_DIR" \
-  --output_dir "$HF_DATASET_DIR" \
-  --apply_ocr \
-  --ocr_model_path "$OCR_MODEL_PATH"
+LD_LIBRARY_PATH="$(dirname "$OCR_PYTHON")/../lib:$LD_LIBRARY_PATH" \
+  "$OCR_PYTHON" "$PROJECT_DIR/scripts/dataset/image_dir_to_hf_dataset.py" \
+    --image_dir "$IMAGE_DIR" \
+    --output_dir "$HF_DATASET_DIR" \
+    --apply_ocr \
+    --ocr_model_path "$OCR_MODEL_PATH"
 
-# Step 2: Run MarkushGrapher inference
+# Step 2: Run MarkushGrapher inference (uses custom transformers fork)
 echo ""
 echo "[2/2] Running MarkushGrapher inference..."
-python3 -m markushgrapher.eval "$PROJECT_DIR/config/predict.yaml"
+"$EVAL_PYTHON" -m markushgrapher.eval "$PROJECT_DIR/config/predict.yaml"
 
 echo ""
 echo "=== Done ==="

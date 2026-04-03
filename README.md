@@ -82,6 +82,68 @@ wget https://huggingface.co/yujieq/MolScribe/resolve/main/swin_base_char_aux_1m6
 
 > **Apple Silicon:** On first run, the ChemicalOCR model is automatically converted to MLX format. This is a one-time operation.
 
+### Dual-Environment Setup (NVIDIA GPU with vllm)
+
+On NVIDIA GPUs, the vllm backend for ChemicalOCR requires stock `transformers >= 4.45` and `tokenizers >= 0.19`, which conflict with the custom transformers fork (v4.34, `tokenizers < 0.14`) used by MarkushGrapher. To use vllm, set up **two separate conda environments**:
+
+<details>
+<summary>Step-by-step instructions</summary>
+
+**Environment 1 — `markushgrapher` (MarkushGrapher eval):**
+
+```bash
+conda create -n markushgrapher python=3.10 -y
+conda activate markushgrapher
+PIP_USE_PEP517=0 pip install -e .
+git clone https://github.com/lucas-morin/transformers.git ./external/transformers
+pip install -e ./external/transformers
+git clone https://github.com/lucas-morin/MolScribe.git ./external/MolScribe
+pip install -e ./external/MolScribe --no-deps
+huggingface-cli download docling-project/MarkushGrapher-2 --local-dir ./models/markushgrapher-2
+huggingface-cli download docling-project/ChemicalOCR --local-dir ./models/chemicalocr
+wget -q https://huggingface.co/yujieq/MolScribe/resolve/main/swin_base_char_aux_1m680k.pth -P ./external/MolScribe/ckpts/
+```
+
+**Environment 2 — `markushgrapher-ocr` (ChemicalOCR with vllm):**
+
+```bash
+conda create -n markushgrapher-ocr python=3.10 libstdcxx-ng -c conda-forge -y
+conda activate markushgrapher-ocr
+pip install vllm==0.6.6.post1
+pip install transformers==4.46.3
+pip install -e . --no-deps
+pip install "markushgenerator @ git+https://git@github.com/DS4SD/MarkushGenerator.git"
+pip install datasets
+```
+
+**Apply idefics3 patches** (required — fixes a resize bug where `resolution_max_side > max_image_size`):
+
+```bash
+# Patch 1: transformers image processor
+python3 -c "
+import os, site
+f = os.path.join(site.getsitepackages()[0], 'transformers/models/idefics3/image_processing_idefics3.py')
+txt = open(f).read()
+old = '            size = get_resize_output_image_size(\n                image, resolution_max_side=size[\"longest_edge\"], input_data_format=input_data_format\n            )'
+new = '            max_img_size = self.max_image_size.get(\"longest_edge\", 1820) if hasattr(self, \"max_image_size\") and isinstance(self.max_image_size, dict) else 1820\n            size = get_resize_output_image_size(\n                image, resolution_max_side=size[\"longest_edge\"], max_image_size=max(max_img_size, size[\"longest_edge\"]), input_data_format=input_data_format\n            )'
+open(f, 'w').write(txt.replace(old, new))
+print('Patched', f)
+"
+
+# Patch 2: vllm internal idefics3 model
+python3 -c "
+import os, site
+f = os.path.join(site.getsitepackages()[0], 'vllm/model_executor/models/idefics3.py')
+txt = open(f).read()
+old = '    if resolution_max_side > max_image_size:\n        raise ValueError(\n            \"\`resolution_max_side\` cannot be larger than \`max_image_size\`\")'
+new = '    max_image_size = max(max_image_size, resolution_max_side)'
+open(f, 'w').write(txt.replace(old, new))
+print('Patched', f)
+"
+```
+
+</details>
+
 ## Inference
 
 ### End-to-End (Images → CXSMILES)
@@ -90,6 +152,13 @@ Place your chemical structure images (`.png`) in a directory and run:
 
 ```bash
 bash scripts/inference/inference.sh ./data/images
+```
+
+If using the [dual-environment setup](#dual-environment-setup-nvidia-gpu-with-vllm), the script automatically uses the correct Python binary for each step. Override with env vars if your conda env names differ:
+
+```bash
+OCR_PYTHON=/path/to/ocr-env/bin/python3 EVAL_PYTHON=/path/to/eval-env/bin/python3 \
+  bash scripts/inference/inference.sh ./data/images
 ```
 
 This runs the full pipeline:
@@ -102,7 +171,7 @@ Visualizations are saved to `data/visualization/prediction/`.
 The ChemicalOCR backend is selected automatically:
 | Platform | Backend | Speed |
 |---|---|---|
-| NVIDIA GPU | vllm | Fastest (batched) |
+| NVIDIA GPU | vllm (dual-env) | Fastest (batched) |
 | Apple Silicon | mlx-vlm | ~1.5s per image |
 | CPU | transformers | Slow (fallback) |
 
